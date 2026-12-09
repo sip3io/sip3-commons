@@ -76,6 +76,13 @@
             <artifactId>micrometer-registry-new-relic</artifactId>
         </dependency>
 
+        <!-- Optional Zstd streaming transport for TCP -->
+        <dependency>
+            <groupId>com.github.luben</groupId>
+            <artifactId>zstd-jni</artifactId>
+            <version>1.5.7-28</version>
+        </dependency>
+
         <!-- Utils -->
         <dependency>
             <groupId>org.reflections</groupId>

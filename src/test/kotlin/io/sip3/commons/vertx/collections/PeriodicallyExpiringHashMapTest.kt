@@ -105,6 +105,26 @@ class PeriodicallyExpiringHashMapTest : VertxTest() {
         assertTrue(expiringHashMap.isEmpty())
     }
 
+    @Test
+    fun `One broken expiration callback does not stop other entries`() {
+        val map = PeriodicallyExpiringHashMap.Builder<String, String>()
+            .delay(50)
+            .period(3)
+            .expireAt { _, _ -> 0L }
+            .onExpire { _, key, _ ->
+                if (key == "bad") throw IllegalStateException("test failure")
+            }
+            .build(Vertx.vertx())
+
+        map.put("bad", "first")
+        map.put("good", "second")
+        val deadline = System.currentTimeMillis() + 1500
+        while (!map.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(25)
+        }
+        assertTrue(map.isEmpty(), "Other entries must still expire after one callback throws")
+    }
+
     @AfterEach
     fun `Unmock all`() {
         unmockkAll()

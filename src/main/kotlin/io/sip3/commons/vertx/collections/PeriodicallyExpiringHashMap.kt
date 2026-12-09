@@ -16,6 +16,7 @@
 
 package io.sip3.commons.vertx.collections
 
+import io.github.oshai.kotlinlogging.KotlinLogging
 import io.vertx.core.Vertx
 import java.lang.Long.min
 
@@ -32,6 +33,8 @@ class PeriodicallyExpiringHashMap<K, V> private constructor(
 
         const val MAX_INT = Int.MAX_VALUE.toLong()
     }
+
+    private val logger = KotlinLogging.logger {}
 
     private val expiringSlots = List(period) { mutableMapOf<K, V>() }
     private var expiringSlotIdx = 0
@@ -112,28 +115,42 @@ class PeriodicallyExpiringHashMap<K, V> private constructor(
 
     private fun terminateExpiringSlot(currentExpiringSlotIdx: Int) {
         val now = System.currentTimeMillis()
+        // Snapshot the slot before invoking callbacks. Callbacks can touch or
+        // reinsert entries and must not invalidate the current iteration.
+        val entries = expiringSlots[currentExpiringSlotIdx].toList()
+        expiringSlots[currentExpiringSlotIdx].clear()
 
-        expiringSlots[currentExpiringSlotIdx].forEach { (k, v) ->
-            val expireAt = expireAt(k, v)
+        entries.forEach { (key, value) ->
+            // The entry might have been removed or replaced by an earlier callback.
+            if (objectSlots[key] != currentExpiringSlotIdx || objects[key] !== value) {
+                return@forEach
+            }
 
-            if (expireAt <= now) {
-                objectSlots.remove(k)
-                objects.remove(k)?.let { onExpire(now, k, it) }
-            } else {
-                var shift = min(((expireAt - now) / delay) + 1, MAX_INT).toInt()
-                if (shift >= period) {
-                    shift = period - 1
+            try {
+                val deadline = expireAt(key, value)
+                if (deadline <= now) {
+                    objectSlots.remove(key)
+                    objects.remove(key)
+                    onExpire(now, key, value)
+                } else {
+                    val shift = min(((deadline - now) / delay) + 1, MAX_INT).toInt()
+                        .coerceIn(1, period - 1)
+                    val nextSlot = (currentExpiringSlotIdx + shift) % period
+                    objectSlots[key] = nextSlot
+                    expiringSlots[nextSlot][key] = value
+                    onRemain(now, key, value)
                 }
-                val nextExpiringSlotIdx = (currentExpiringSlotIdx + shift) % period
-
-                objectSlots[k] = nextExpiringSlotIdx
-                expiringSlots[nextExpiringSlotIdx][k] = v
-
-                objects[k]?.let { onRemain(now, k, it) }
+            } catch (e: Exception) {
+                logger.error(e) { "Periodic expiration callback failed for entry: $key" }
+                // Restore an entry only if a callback did not replace/remove it.
+                // Retry a failed expiration on the next timer tick.
+                if (objects[key] === value && objectSlots[key] == currentExpiringSlotIdx) {
+                    val nextSlot = (currentExpiringSlotIdx + 1) % period
+                    objectSlots[key] = nextSlot
+                    expiringSlots[nextSlot][key] = value
+                }
             }
         }
-
-        expiringSlots[currentExpiringSlotIdx].clear()
     }
 
     data class Builder<K, V>(
